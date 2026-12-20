@@ -1,9 +1,10 @@
 {
   "version": 1,
   "initialized": true,
-  "etag": "W/\"v1-codex-resets-recent-f4d762686d66135a\"",
-  "updatedAt": "2026-12-19T06:47:44.686Z",
+  "etag": "W/\"v1-codex-resets-recent-6bd6ab45551a12ef\"",
+  "updatedAt": "2026-12-20T07:37:47.738Z",
   "seen": {
+    "reset-2134162240869916889-1-1:confirmed": "2026-12-20T07:37:46.365Z",
     "reset-2134162240869916889-1-1:announced": "2026-12-19T06:47:43.143Z",
     "reset-receipt-codex-2026-12-15:confirmed": "2026-12-15T01:24:43.219Z",
     "reset-2131494304573215049-1-1:confirmed": "2026-12-12T10:29:53.610Z",
