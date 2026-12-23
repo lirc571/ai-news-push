@@ -1,4 +1,4 @@
-name: Codex reset watcher · test
+name: AI reset watcher · test
 
 # 只在手动触发；不写 state、不提交、不影响正式监控的去重状态
 on:
@@ -11,17 +11,26 @@ on:
           - events # 拉 AIHOT 接口 + 推几条示例提醒
           - ping # 只测 Telegram 链路
         default: events
+      providers:
+        description: "要测试的监控源（逗号分隔：codex,antigravity,claude,grok,minimax 或 all；留空读取仓库变量 RESET_PROVIDERS）"
+        type: string
+        required: false
+        default: ""
       sample_size:
         description: "events 模式最多发几条示例消息"
         type: number
         default: 2
+      use_full:
+        description: "拉取全量历史接口（/recent 当前暂无事件时可勾选）"
+        type: boolean
+        default: false
       dry_run:
         description: "只把消息打印到日志，不真的发送"
         type: boolean
         default: false
 
 concurrency:
-  group: codex-reset-watcher-test
+  group: ai-reset-watcher-test
   cancel-in-progress: false
 
 permissions:
@@ -40,6 +49,7 @@ jobs:
           bun-version: latest
 
       - name: Check secrets
+        if: ${{ !inputs.dry_run }}
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -56,24 +66,30 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RESET_PROVIDERS: ${{ inputs.providers || vars.RESET_PROVIDERS || 'all' }}
           TEST_SAMPLE_SIZE: ${{ inputs.sample_size }}
         run: |
           args=(--test)
           if [[ "${{ inputs.mode }}" == "ping" ]]; then args=(--ping); fi
+          if [[ "${{ inputs.use_full }}" == "true" ]]; then args+=(--full); fi
           if [[ "${{ inputs.dry_run }}" == "true" ]]; then args+=(--dry-run); fi
 
-          echo "running: bun run src/codex-resets.ts ${args[*]}"
-          bun run src/codex-resets.ts "${args[@]}" 2>&1 | tee /tmp/selftest.log
+          echo "providers: ${RESET_PROVIDERS}"
+          echo "running: bun run src/resets.ts ${args[*]}"
+          bun run src/resets.ts "${args[@]}" 2>&1 | tee /tmp/selftest.log
 
       - name: Job summary
         if: always()
+        env:
+          RESET_PROVIDERS: ${{ inputs.providers || vars.RESET_PROVIDERS || 'all' }}
         run: |
           {
-            echo "## Codex reset watcher · self test"
+            echo "## AI reset watcher · self test"
             echo
             echo "- mode: \`${{ inputs.mode }}\`"
+            echo "- providers: \`${RESET_PROVIDERS}\`"
+            echo "- use_full: \`${{ inputs.use_full }}\`"
             echo "- dry_run: \`${{ inputs.dry_run }}\`"
-            echo "- AIHOT: https://aihot.news/api/v1/codex-resets/recent"
             echo
             echo '```'
             cat /tmp/selftest.log 2>/dev/null || echo "(no output captured)"

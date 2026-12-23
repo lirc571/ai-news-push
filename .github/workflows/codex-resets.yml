@@ -1,4 +1,4 @@
-name: Codex reset watcher
+name: AI reset watcher
 
 on:
   schedule:
@@ -6,6 +6,11 @@ on:
     - cron: "3,13,23,33,43,53 * * * *"
   workflow_dispatch:
     inputs:
+      providers:
+        description: "启用的监控源（逗号分隔：codex,antigravity,claude,grok,minimax 或 all；留空读取仓库变量 RESET_PROVIDERS）"
+        type: string
+        required: false
+        default: ""
       dry_run:
         description: "只打印消息，不发送、不写状态"
         type: boolean
@@ -13,7 +18,7 @@ on:
 
 # 定时任务不并发：上一次没跑完就跳过本次
 concurrency:
-  group: codex-reset-watcher
+  group: ai-reset-watcher
   cancel-in-progress: false
 
 permissions:
@@ -32,6 +37,7 @@ jobs:
           bun-version: latest
 
       - name: Check secrets
+        if: ${{ !inputs.dry_run }}
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -44,16 +50,21 @@ jobs:
             exit 1
           fi
 
-      - name: Check Codex resets
+      - name: Check AI resets
+        id: watch
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          STATE_FILE: state/codex-resets.json
-          NOTIFY_KINDS: upcoming,landed
-        run: bun run src/codex-resets.ts ${{ inputs.dry_run && '--dry-run' || '' }}
+          STATE_DIR: state
+          # 可在仓库 Settings -> Secrets and variables -> Actions -> Variables 中设置 RESET_PROVIDERS
+          # 可选值：codex,antigravity,claude,grok,minimax 或 all（也支持 grok-bot 别名）
+          RESET_PROVIDERS: ${{ inputs.providers || vars.RESET_PROVIDERS || 'all' }}
+          NOTIFY_KINDS: ${{ vars.NOTIFY_KINDS || 'upcoming,landed' }}
+        run: bun run src/resets.ts ${{ inputs.dry_run && '--dry-run' || '' }}
 
       - name: Persist state
-        if: ${{ !inputs.dry_run }}
+        # 即使某个监控源出错，也保存其它监控源已成功推送的状态，避免下次重复发送
+        if: ${{ !inputs.dry_run && (success() || failure()) && (steps.watch.outcome == 'success' || steps.watch.outcome == 'failure') }}
         run: |
           if [[ -z "$(git status --porcelain state/)" ]]; then
             echo "state 无变化，跳过提交"
@@ -62,7 +73,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add state/
-          git commit -m "chore(state): codex reset watcher state [skip ci]"
+          git commit -m "chore(state): reset watcher state [skip ci]"
           # 期间若有人推了提交，先 rebase 再推
           git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
           git push

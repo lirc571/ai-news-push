@@ -5,8 +5,11 @@
   "private": true,
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
-    "codex-resets": "bun run src/codex-resets.ts",
-    "codex-resets:dry": "bun run src/codex-resets.ts --dry-run"
+    "test": "bun test",
+    "resets": "bun run src/resets.ts",
+    "resets:dry": "bun run src/resets.ts --dry-run",
+    "codex-resets": "bun run src/resets.ts",
+    "codex-resets:dry": "bun run src/resets.ts --dry-run"
   },
   "devDependencies": {
     "@types/bun": "latest"
