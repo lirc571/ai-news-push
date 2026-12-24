@@ -42,11 +42,7 @@ jobs:
     timeout-minutes: 5
 
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+      - uses: actions/checkout@v7
 
       - name: Check secrets
         if: ${{ !inputs.dry_run }}
@@ -75,8 +71,8 @@ jobs:
           if [[ "${{ inputs.dry_run }}" == "true" ]]; then args+=(--dry-run); fi
 
           echo "providers: ${RESET_PROVIDERS}"
-          echo "running: bun run src/resets.ts ${args[*]}"
-          bun run src/resets.ts "${args[@]}" 2>&1 | tee /tmp/selftest.log
+          echo "running: node src/resets.ts ${args[*]}"
+          node src/resets.ts "${args[@]}" 2>&1 | tee /tmp/selftest.log
 
       - name: Job summary
         if: always()

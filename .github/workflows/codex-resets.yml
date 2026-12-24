@@ -30,11 +30,7 @@ jobs:
     timeout-minutes: 5
 
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+      - uses: actions/checkout@v7
 
       - name: Check secrets
         if: ${{ !inputs.dry_run }}
@@ -60,7 +56,7 @@ jobs:
           # 可选值：codex,antigravity,claude,grok,minimax 或 all（也支持 grok-bot 别名）
           RESET_PROVIDERS: ${{ inputs.providers || vars.RESET_PROVIDERS || 'all' }}
           NOTIFY_KINDS: ${{ vars.NOTIFY_KINDS || 'upcoming,landed' }}
-        run: bun run src/resets.ts ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: node src/resets.ts ${{ inputs.dry_run && '--dry-run' || '' }}
 
       - name: Persist state
         # 即使某个监控源出错，也保存其它监控源已成功推送的状态，避免下次重复发送

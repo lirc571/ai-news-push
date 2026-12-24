@@ -96,7 +96,8 @@ Actions → *AI reset watcher · test* → Run workflow，参数：
   只想要其中一种：把 `NOTIFY_KINDS` 改成 `upcoming` 或 `landed`。
 - **状态存哪**：`state/<provider>-resets.json`，被 workflow 用 `[skip ci]` 提交回仓库；
   里面的 `etag` 用于条件请求（内容没变时 API 返回 304，几乎不花流量）。只为已启用的监控源创建状态文件。
-- **失败会重试**：推送失败或达到单次消息上限的事件不写入 `seen`，且不会保存新 `etag`，下次运行重试。某个监控源拉取或推送失败不会影响其它监控源的推送与状态保存。
+- **失败会重试**：AIHOT 接口遇到 `429`、临时 `5xx`（如 CDN `522` 回源超时）或网络超时会自动退避重试（共 4 次，`566`/`567` 封禁状态不重试）；推送失败或达到单次消息上限的事件不写入 `seen`，且不会保存新 `etag`，下次运行重试。某个监控源拉取或推送失败不会影响其它监控源的推送与状态保存。
+- **运行环境**：GitHub Actions 直接使用 runner 预装的 Node.js 24 原生执行 `.ts`（无需每次下载 Bun，避免 GitHub Releases 偶发 504）；本地开发可继续用 Bun 或 Node.js 24+。
 - **首次运行**：某个监控源 `initialized=false` 时只做该源的基线，避免把历史一次性刷屏；后续新增监控源时互不影响。
 - cron 是 UTC 且最小 5 分钟精度；GitHub 的定时任务可能延迟甚至偶发跳过，属正常现象。
   仓库 60 天无活动时 scheduled workflow 会被自动停用，注意保活。

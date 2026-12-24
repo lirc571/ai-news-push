@@ -28,7 +28,8 @@
  */
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   getProviderUrl,
   resolveProviders,
@@ -250,6 +251,12 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+export function isMainModule(metaUrl: string): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  return fileURLToPath(metaUrl) === resolve(entry);
+}
+
 export function formatBeijing(iso: string): string {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return iso;
@@ -341,12 +348,54 @@ export async function saveState(
 // 网络
 // ---------------------------------------------------------------------------
 
+const DEFAULT_FETCH_ATTEMPTS = 4;
+const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
+const DEFAULT_BACKOFF_MS = [2_000, 5_000, 10_000] as const;
+
+export type FetchResetsOptions = {
+  fetchImpl?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
+  maxAttempts?: number;
+  timeoutMs?: number;
+  backoffMs?: readonly number[];
+};
+
+function parseRetryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  if (!trimmed) return null;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds)) {
+    return Math.min(Math.max(seconds, 1), 60) * 1000;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isNaN(dateMs)) {
+    const deltaSec = Math.ceil((dateMs - Date.now()) / 1000);
+    return Math.min(Math.max(deltaSec, 1), 60) * 1000;
+  }
+  return null;
+}
+
+function isRetryableStatus(status: number): boolean {
+  if (status === 429) return true;
+  // 566/567 为 AIHOT 每小时 IP 限流封禁（持续 1 小时），重试无意义
+  if (status === 566 || status === 567) return false;
+  return status >= 500 && status < 600;
+}
+
 export async function fetchResets(
   url: string,
   etag: string | null,
   userAgent: string,
   logScope = "resets",
+  opts: FetchResetsOptions = {},
 ): Promise<FetchResult> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const sleepFn = opts.sleepFn ?? sleep;
+  const maxAttempts = Math.max(1, opts.maxAttempts ?? DEFAULT_FETCH_ATTEMPTS);
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const backoffMs = opts.backoffMs ?? DEFAULT_BACKOFF_MS;
+
   const headers: Record<string, string> = {
     Accept: "application/json",
     "Accept-Encoding": "gzip, br",
@@ -354,29 +403,82 @@ export async function fetchResets(
   };
   if (etag) headers["If-None-Match"] = etag;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await fetch(url, { headers });
+  let lastError: Error | undefined;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const hasRetry = attempt < maxAttempts - 1;
+    const defaultWaitMs =
+      backoffMs[Math.min(attempt, backoffMs.length - 1)] ?? 5_000;
+
+    let res: Response;
+    try {
+      res = await fetchImpl(url, {
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      lastError = new Error(`AIHOT API network error (${url}): ${String(err)}`);
+      if (hasRetry) {
+        log(
+          logScope,
+          `attempt ${attempt + 1}/${maxAttempts} failed (${String(err)}), retrying in ${defaultWaitMs / 1000}s`,
+        );
+        await sleepFn(defaultWaitMs);
+        continue;
+      }
+      throw lastError;
+    }
 
     if (res.status === 304) return { notModified: true };
 
-    if ((res.status === 429 || res.status === 503) && attempt < 2) {
-      const retryAfter = Number(res.headers.get("retry-after") ?? 10);
-      const waitMs = Math.min(Math.max(retryAfter || 10, 1), 60) * 1000;
-      log(logScope, `${res.status} rate limited/unavailable, retrying in ${waitMs / 1000}s`);
-      await sleep(waitMs);
-      continue;
+    if (isRetryableStatus(res.status)) {
+      const body = await res.text().catch(() => "");
+      const detail = truncate(body, 300);
+      lastError = new Error(
+        `AIHOT API ${res.status} (${url})${detail ? `: ${detail}` : ""}`,
+      );
+      if (hasRetry) {
+        const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
+        const waitMs =
+          retryAfterMs ?? (res.status === 429 ? 10_000 : defaultWaitMs);
+        log(
+          logScope,
+          `HTTP ${res.status} (attempt ${attempt + 1}/${maxAttempts}), retrying in ${waitMs / 1000}s`,
+        );
+        await sleepFn(waitMs);
+        continue;
+      }
+      throw lastError;
     }
 
     if (!res.ok) {
       const body = await res.text().catch(() => "");
-      throw new Error(`AIHOT API ${res.status} (${url}): ${truncate(body, 300)}`);
+      const detail = truncate(body, 300);
+      throw new Error(
+        `AIHOT API ${res.status} (${url})${detail ? `: ${detail}` : ""}`,
+      );
     }
 
-    const data = (await res.json()) as ResetsResponse;
-    return { notModified: false, data, etag: res.headers.get("etag") };
+    try {
+      const data = (await res.json()) as ResetsResponse;
+      return { notModified: false, data, etag: res.headers.get("etag") };
+    } catch (err) {
+      lastError = new Error(
+        `AIHOT API invalid JSON (${url}): ${String(err)}`,
+      );
+      if (hasRetry) {
+        log(
+          logScope,
+          `body read/parse failed (attempt ${attempt + 1}/${maxAttempts}: ${String(err)}), retrying in ${defaultWaitMs / 1000}s`,
+        );
+        await sleepFn(defaultWaitMs);
+        continue;
+      }
+      throw lastError;
+    }
   }
 
-  throw new Error(`AIHOT API kept returning 429/503 after retries (${url})`);
+  throw lastError ?? new Error(`AIHOT API failed after ${maxAttempts} attempts (${url})`);
 }
 
 async function sendTelegram(
@@ -388,32 +490,44 @@ async function sendTelegram(
   }
   for (const chatId of config.telegramChats) {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await fetch(
-        `https://api.telegram.org/bot${config.telegramToken}/sendMessage`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: chatId,
-            text,
-            parse_mode: "HTML",
-            disable_web_page_preview: true,
-          }),
-        },
-      );
+      let res: Response;
+      try {
+        res = await fetch(
+          `https://api.telegram.org/bot${config.telegramToken}/sendMessage`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: chatId,
+              text,
+              parse_mode: "HTML",
+              disable_web_page_preview: true,
+            }),
+            signal: AbortSignal.timeout(15_000),
+          },
+        );
+      } catch (err) {
+        if (attempt < 2) {
+          await sleep(2_000 * (attempt + 1));
+          continue;
+        }
+        throw new Error(`Telegram network error: ${String(err)}`);
+      }
 
       if (res.ok) break;
 
       const body = await res.text().catch(() => "");
-      if (res.status === 429 && attempt < 2) {
-        let waitMs = 3000;
-        try {
-          const parsed = JSON.parse(body) as {
-            parameters?: { retry_after?: number };
-          };
-          waitMs = (parsed.parameters?.retry_after ?? 3) * 1000;
-        } catch {
-          /* ignore */
+      if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+        let waitMs = 3_000;
+        if (res.status === 429) {
+          try {
+            const parsed = JSON.parse(body) as {
+              parameters?: { retry_after?: number };
+            };
+            waitMs = (parsed.parameters?.retry_after ?? 3) * 1000;
+          } catch {
+            /* ignore */
+          }
         }
         await sleep(waitMs);
         continue;
@@ -948,7 +1062,7 @@ export async function runCli(
   }
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url)) {
   runCli().catch((err) => {
     console.error(`[resets] fatal: ${String(err)}`);
     process.exitCode = 1;

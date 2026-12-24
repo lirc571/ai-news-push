@@ -9,6 +9,7 @@ import {
   resolveStatePath,
 } from "./providers.ts";
 import {
+  fetchResets,
   formatMessage,
   parseConfig,
   pickSample,
@@ -438,5 +439,144 @@ describe("processProvider", () => {
     expect(state.etag).toBe('W/"old-etag"');
     expect(state.seen["ev-1:confirmed"]).toBeDefined();
     expect(state.seen["ev-2:confirmed"]).toBeUndefined();
+  });
+});
+
+describe("fetchResets", () => {
+  test("retries transient 522 / 5xx responses and succeeds when upstream recovers", async () => {
+    let calls = 0;
+    const sleeps: number[] = [];
+    const fetchImpl = (async () => {
+      calls++;
+      if (calls <= 2) {
+        return new Response("", { status: 522 });
+      }
+      return new Response(JSON.stringify({ count: 0, events: [] }), {
+        status: 200,
+        headers: { etag: 'W/"ok-after-522"' },
+      });
+    }) as unknown as typeof fetch;
+
+    const result = await fetchResets(
+      "https://aihot.news/api/v1/antigravity-resets/recent",
+      null,
+      "test-agent",
+      "test",
+      {
+        fetchImpl,
+        sleepFn: async (ms) => {
+          sleeps.push(ms);
+        },
+        backoffMs: [2_000, 5_000, 10_000],
+      },
+    );
+
+    expect(calls).toBe(3);
+    expect(sleeps).toEqual([2_000, 5_000]);
+    expect(result).toEqual({
+      notModified: false,
+      data: { count: 0, events: [] },
+      etag: 'W/"ok-after-522"',
+    });
+  });
+
+  test("throws after exhausting retries on persistent 522", async () => {
+    let calls = 0;
+    const sleeps: number[] = [];
+    const fetchImpl = (async () => {
+      calls++;
+      return new Response("", { status: 522 });
+    }) as unknown as typeof fetch;
+
+    await expect(
+      fetchResets(
+        "https://aihot.news/api/v1/antigravity-resets/recent",
+        null,
+        "test-agent",
+        "test",
+        {
+          fetchImpl,
+          maxAttempts: 4,
+          sleepFn: async (ms) => {
+            sleeps.push(ms);
+          },
+          backoffMs: [2_000, 5_000, 10_000],
+        },
+      ),
+    ).rejects.toThrow(/AIHOT API 522/);
+
+    expect(calls).toBe(4);
+    expect(sleeps).toEqual([2_000, 5_000, 10_000]);
+  });
+
+  test("retries transient network / timeout errors", async () => {
+    let calls = 0;
+    const sleeps: number[] = [];
+    const fetchImpl = (async () => {
+      calls++;
+      if (calls === 1) {
+        throw new DOMException("The operation timed out", "TimeoutError");
+      }
+      return new Response(null, { status: 304 });
+    }) as unknown as typeof fetch;
+
+    const result = await fetchResets(
+      "https://aihot.news/api/v1/codex-resets/recent",
+      'W/"prev"',
+      "test-agent",
+      "test",
+      {
+        fetchImpl,
+        sleepFn: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
+    );
+
+    expect(calls).toBe(2);
+    expect(sleeps).toEqual([2_000]);
+    expect(result).toEqual({ notModified: true });
+  });
+
+  test("honours Retry-After on 429 and does not retry 566/567 or 404", async () => {
+    let calls429 = 0;
+    const sleeps: number[] = [];
+    const fetch429 = (async () => {
+      calls429++;
+      if (calls429 === 1) {
+        return new Response("slow down", {
+          status: 429,
+          headers: { "retry-after": "7" },
+        });
+      }
+      return new Response(JSON.stringify({ count: 0, events: [] }), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+
+    await fetchResets("https://example.test/api", null, "test-agent", "test", {
+      fetchImpl: fetch429,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    expect(calls429).toBe(2);
+    expect(sleeps).toEqual([7_000]);
+
+    for (const status of [404, 566, 567]) {
+      let calls = 0;
+      const fetchFatal = (async () => {
+        calls++;
+        return new Response("blocked", { status });
+      }) as unknown as typeof fetch;
+
+      await expect(
+        fetchResets("https://example.test/api", null, "test-agent", "test", {
+          fetchImpl: fetchFatal,
+          sleepFn: async () => {},
+        }),
+      ).rejects.toThrow(new RegExp(`AIHOT API ${status}`));
+      expect(calls).toBe(1);
+    }
   });
 });
