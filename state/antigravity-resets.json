@@ -1,7 +1,9 @@
 {
   "version": 1,
   "initialized": true,
-  "etag": "W/\"v1-antigravity-resets-recent-3f75227d0f266d8a\"",
-  "updatedAt": "2026-12-23T07:47:43.554Z",
-  "seen": {}
+  "etag": "W/\"v1-antigravity-resets-recent-d4e859dcf35e11fb\"",
+  "updatedAt": "2026-12-25T00:52:54.195Z",
+  "seen": {
+    "reset-2136233307503525904-1-1:confirmed": "2026-12-25T00:52:52.734Z"
+  }
 }
