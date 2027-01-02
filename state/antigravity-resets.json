@@ -1,9 +1,10 @@
 {
   "version": 1,
   "initialized": true,
-  "etag": "W/\"v1-antigravity-resets-recent-2bac7f4963a283d9\"",
-  "updatedAt": "2026-12-29T02:33:39.744Z",
+  "etag": "W/\"v1-antigravity-resets-recent-df29f13f0f1f0b91\"",
+  "updatedAt": "2027-01-02T02:16:08.307Z",
   "seen": {
+    "reset-2139131737057951781-1-1:announced": "2027-01-02T02:16:06.545Z",
     "reset-2137657618319728735-1-1:announced": "2026-12-29T02:33:38.271Z",
     "reset-2136233307503525904-1-1:announced": "2026-12-27T17:26:32.911Z",
     "reset-2129336314948681895-1-1:announced": "2026-12-27T17:26:32.911Z",
